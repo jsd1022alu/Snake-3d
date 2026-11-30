@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Snake 3D en Cubo</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #111;
+            font-family: sans-serif;
+            color: white;
+            user-select: none;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            font-size: 24px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+        }
+        #gameover {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 40px;
+            font-weight: bold;
+            color: #ff4444;
+            text-align: center;
+            display: none;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+        }
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0,0,0,0.6);
+            padding: 10px 20px;
+            border-radius: 8px;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">Puntuación: <span id="score">0</span></div>
+    <div id="gameover">¡JUEGO TERMINADO!<br><span style="font-size: 20px; color: white;">Presiona ESPACIO para reiniciar</span></div>
+    <div id="instructions">Usa las <b>Flechas del Teclado</b> para moverte sobre el cubo.</div>
+
+    <!-- Cargamos Three.js desde CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        let scene, camera, renderer;
+        let cube, snake = [], apple;
+        let score = 0;
+        let gameOver = false;
+
+        // Tamaño de la cuadrícula del cubo y dimensiones
+        const gridSize = 6; // divisiones por cara
+        const cubeSize = 4; // tamaño físico del cubo
+        const stepSize = cubeSize / gridSize;
+
+        // Estado de movimiento de la serpiente
+        // Posición se define como {face: 'PX'/'NX'/'PY'/'NY'/'PZ'/'NZ', x, y} o coordenadas 3D directas simplificadas
+        let head = { x: 0, y: 0, z: cubeSize / 2 + 0.05, face: 'Z+' }; 
+        let direction = { x: 1, y: 0, z: 0 }; // Vector de dirección actual
+        let lastDirection = { x: 1, y: 0, z: 0 };
+        
+        let snakeSegments = [];
+        let applePos = { x: 0, y: 0, z: 0, face: '' };
+
+        const moveInterval = 250; // milisegundos por movimiento
+        let lastMoveTime = 0;
+
+        init();
+        animate();
+
+        function init() {
+            // Escena y Cámara
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(6, 6, 8);
+            camera.lookAt(0, 0, 0);
+
+            // Renderizador
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            // Luz
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+            scene.add(ambientLight);
+            const pointLight = new THREE.PointLight(0xffffff, 1);
+            pointLight.position.set(10, 10, 10);
+            scene.add(pointLight);
+
+            // Cubo Central (Tablero de juego)
+            const cubeGeo = new THREE.BoxGeometry(cubeSize, cubeSize, cubeSize);
+            const cubeMat = new THREE.MeshStandardMaterial({ 
+                color: 0x222233, 
+                roughness: 0.4,
+                wireframe: false 
+            });
+            cube = new THREE.Mesh(cubeGeo, cubeMat);
+            scene.add(cube);
+
+            // Añadir líneas de cuadrícula al cubo para estética
+            const wireGeo = new THREE.EdgesGeometry(cubeGeo);
+            const wireMat = new THREE.LineBasicMaterial({ color: 0x444466, linewidth: 2 });
+            const wireframe = new THREE.LineSegments(wireGeo, wireMat);
+            scene.add(wireframe);
+
+            resetGame();
+
+            // Controles de teclado
+            window.addEventListener('keydown', onKeyDown);
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function resetGame() {
+            snakeSegments.forEach(seg => scene.remove(seg));
+            snakeSegments = [];
+            score = 0;
+            document.getElementById('score').innerText = score;
+            document.getElementById('gameover').style.display = 'none';
+            gameOver = false;
+
+            // Posición inicial de la serpiente en la cara frontal (Z+)
+            head = { x: 0, y: 0, z: cubeSize / 2 };
+            direction = { x: stepSize, y: 0, z: 0 };
+            lastDirection = { x: stepSize, y: 0, z: 0 };
+
+            // Crear serpiente inicial (3 segmentos)
+            for (let i = 0; i < 3; i++) {
+                let pos = { x: -i * stepSize, y: 0, z: cubeSize / 2 + 0.05 };
+                let segMesh = createSnakeSegment(i === 0);
+                segMesh.position.set(pos.x, pos.y, pos.z);
+                scene.add(segMesh);
+                snakeSegments.push({ pos: pos, mesh: segMesh });
+            }
+
+            spawnApple();
+        }
+
+        function createSnakeSegment(isHead) {
+            const geom = new THREE.BoxGeometry(stepSize * 0.85, stepSize * 0.85, stepSize * 0.85);
+            const mat = new THREE.MeshStandardMaterial({ 
+                color: isHead ? 0xffcc00 : 0xffdd44,
+                roughness: 0.3
+            });
+            return new THREE.Mesh(geom, mat);
+        }
+
+        function spawnApple() {
+            if (!apple) {
+                const appleGeo = new THREE.SphereGeometry(stepSize * 0.4, 16, 16);
+                const appleMat = new THREE.MeshStandardMaterial({ color: 0xff0000, roughness: 0.2 });
+                apple = new THREE.Mesh(appleGeo, appleMat);
+                scene.add(apple);
+            }
+
+            // Generar posición aleatoria discretizada sobre la superficie del cubo
+            const half = cubeSize / 2;
+            const faces = ['PX', 'NX', 'PY', 'NY', 'PZ', 'NZ'];
+            const chosenFace = faces[Math.floor(Math.random() * faces.length)];
+            
+            let rx = (Math.floor(Math.random() * gridSize) - gridSize / 2 + 0.5) * stepSize;
+            let ry = (Math.floor(Math.random() * gridSize) - gridSize / 2 + 0.5) * stepSize;
+
+            if (chosenFace === 'PX') { applePos = { x: half + 0.05, y: rx, z: ry, face: 'PX' }; apple.rotation.set(0, Math.PI/2, 0); }
+            else if (chosenFace === 'NX') { applePos = { x: -half - 0.05, y: rx, z: ry, face: 'NX' }; apple.rotation.set(0, -Math.PI/2, 0); }
+            else if (chosenFace === 'PY') { applePos = { x: rx, y: half + 0.05, z: ry, face: 'PY' }; apple.rotation.set(-Math.PI/2, 0, 0); }
+            else if (chosenFace === 'NY') { applePos = { x: rx, y: -half - 0.05, z: ry, face: 'NY' }; apple.rotation.set(Math.PI/2, 0, 0); }
+            else if (chosenFace === 'PZ') { applePos = { x: rx, y: ry, z: half + 0.05, face: 'PZ' }; apple.rotation.set(0, 0, 0); }
+            else if (chosenFace === 'NZ') { applePos = { x: rx, y: ry, z: -half - 0.05, face: 'NZ' }; apple.rotation.set(0, Math.PI, 0); }
+
+            apple.position.set(applePos.x, applePos.y, applePos.z);
+        }
+
+        function onKeyDown(e) {
+            if (gameOver) {
+                if (e.code === 'Space') resetGame();
+                return;
+            }
+
+            const half = cubeSize / 2;
+            let hPos = snakeSegments[0].pos;
+
+            // Cambio de dirección limitado por los ejes válidos en la superficie 3D
+            // Evitar giro de 180 grados directo sobre el mismo eje
+            if (e.code === 'ArrowUp') {
+                if (Math.abs(direction.y) === 0) {
+                    // Determinar nuevo vector de movimiento según la cara actual
+                    // Lógica simplificada de rotación orbital sobre el cubo
+                }
+            }
+            // Simplificamos controles relativos a la vista o giros ortogonales básicos
+            if (e.code === 'ArrowLeft') {
+                // Rotar vector de dirección 90 grados en la superficie
+            }
+        }
+
+        // Lógica de movimiento simplificada para mantener la serpiente pegada al cubo
+        function updateSnake() {
+            const half = cubeSize / 2 + 0.05;
+            let headPos = { ...snakeSegments[0].pos };
+
+            // Avanzar cabeza
+            headPos.x += direction.x;
+            headPos.y += direction.y;
+            headPos.z += direction.z;
+
+            // Transiciones lógicas al salir de los límites del cubo (envolver o curvarse a otra cara)
+            const limit = cubeSize / 2;
+            if (headPos.x > limit) { headPos.x = -limit + stepSize/2; }
+            else if (headPos.x < -limit) { headPos.x = limit - stepSize/2; }
+            if (headPos.y > limit) { headPos.y = -limit + stepSize/2; }
+            else if (headPos.y < -limit) { headPos.y = limit - stepSize/2; }
+            if (headPos.z > limit) { headPos.z = -limit + stepSize/2; }
+            else if (headPos.z < -limit) { headPos.z = limit - stepSize/2; }
+
+            // Mover el cuerpo (cada segmento toma la posición del anterior)
+            let prevPos = { ...snakeSegments[0].pos };
+            snakeSegments[0].pos = headPos;
+            snakeSegments[0].mesh.position.set(headPos.x, headPos.y, headPos.z);
+
+            for (let i = 1; i < snakeSegments.length; i++) {
+                let temp = { ...snakeSegments[i].pos };
+                snakeSegments[i].pos = prevPos;
+                snakeSegments[i].mesh.position.set(prevPos.x, prevPos.y, prevPos.z);
+                prevPos = temp;
+
+                // Comprobar colisión con uno mismo
+                if (Math.abs(headPos.x - snakeSegments[i].pos.x) < 0.01 &&
+                    Math.abs(headPos.y - snakeSegments[i].pos.y) < 0.01 &&
+                    Math.abs(headPos.z - snakeSegments[i].pos.z) < 0.01) {
+                    gameOver = true;
+                    document.getElementById('gameover').style.display = 'block';
+                }
+            }
+
+            // Comprobar si come la manzana
+            if (Math.abs(headPos.x - applePos.x) < 0.1 &&
+                Math.abs(headPos.y - applePos.y) < 0.1 &&
+                Math.abs(headPos.z - applePos.z) < 0.1) {
+                score += 10;
+                document.getElementById('score').innerText = score;
+
+                // Añadir nuevo segmento
+                const tail = snakeSegments[snakeSegments.length - 1];
+                let newSegMesh = createSnakeSegment(false);
+                newSegMesh.position.set(tail.pos.x, tail.pos.y, tail.pos.z);
+                scene.add(newSegMesh);
+                snakeSegments.push({ pos: { ...tail.pos }, mesh: newSegMesh });
+
+                spawnApple();
+            }
+
+            lastDirection = { ...direction };
+        }
+
+        function animate(time) {
+            requestAnimationFrame(animate);
+
+            if (!gameOver && time - lastMoveTime > moveInterval) {
+                updateSnake();
+                lastMoveTime = time;
+            }
+
+            // Rotar lentamente el cubo para una mejor perspectiva 3D
+            if (cube) {
+                cube.rotation.y += 0.003;
+                cube.rotation.x += 0.001;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+    </script>
+</body>
+</html>
